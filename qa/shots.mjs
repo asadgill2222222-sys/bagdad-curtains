@@ -1,0 +1,38 @@
+import path from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { dependency } from './dependencies.mjs';
+const { chromium } = (await dependency('playwright-core')).default;
+import { pages, reports, serve, mobile, executablePath, artifactName, decodeHero } from './server.mjs';
+
+const routes = process.argv.slice(2);
+const targets = routes.length ? routes : pages;
+if (targets.some(route => !pages.includes(route))) throw Error('Unknown screenshot route');
+const out = path.join(reports, 'shots');
+await mkdir(out, {recursive:true});
+const {server, origin} = await serve();
+let browser;
+try {
+  browser = await chromium.launch({executablePath, args:['--no-sandbox']});
+  for (const file of targets) {
+    const page = await browser.newPage({...mobile(390), reducedMotion:'reduce'});
+    await page.goto(origin + '/' + file);
+    await page.evaluate(decodeHero);
+    await page.evaluate(async () => {
+      scrollTo(0,0);
+      const visible = [...document.images].filter(img => {
+        const rect = img.getBoundingClientRect();
+        return rect.width && rect.height && rect.top < innerHeight && rect.bottom > 0;
+      });
+      await Promise.all(visible.map(img => img.decode()));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (scrollY || innerWidth !== 390 || innerHeight !== 844) throw Error('Incorrect mobile viewport');
+    });
+    const name = artifactName(file) + '-390-fold.png';
+    await page.screenshot({path:path.join(out, name), scale:'css', animations:'disabled'});
+    console.log(name);
+    await page.close();
+  }
+} finally {
+  await browser?.close();
+  server.close();
+}
